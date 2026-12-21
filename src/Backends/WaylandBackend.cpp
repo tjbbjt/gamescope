@@ -38,6 +38,11 @@
 #include "wlr_end.hpp"
 
 #include "drm_include.h"
+#include "diag.hpp"
+
+#include <mutex>
+#include <time.h>
+#include <unordered_map>
 
 #define WL_FRACTIONAL_SCALE_DENOMINATOR 120
 
@@ -55,6 +60,21 @@ extern std::string g_reshade_effect;
 using namespace std::literals;
 
 static LogScope xdg_log( "xdg_backend" );
+
+namespace gsdiag
+{
+    // Commit time of each frame we asked the host for feedback on.
+    static std::mutex s_FeedbackLock;
+    static std::unordered_map<const void *, uint64_t> s_FeedbackCommitTime;
+    static uint64_t s_ulLastPresentedNs = 0;
+
+    static uint64_t NowNs()
+    {
+        timespec ts;
+        clock_gettime( CLOCK_MONOTONIC, &ts );
+        return uint64_t( ts.tv_sec ) * 1'000'000'000ull + uint64_t( ts.tv_nsec );
+    }
+}
 
 static const char *GAMESCOPE_proxy_tag = "gamescope-proxy";
 static const char *GAMESCOPE_plane_tag = "gamescope-plane";
@@ -965,10 +985,14 @@ namespace gamescope
         , m_pHostBuffer  { pHostBuffer }
     {
         wl_buffer_add_listener( pHostBuffer, &s_BufferListener, this );
+        gsdiag::nFbAlive++;
     }
 
     CWaylandFb::~CWaylandFb()
     {
+        gsdiag::nFbAlive--;
+        if ( m_bCompositorAcquired )
+            gsdiag::nFbHeld--;
         // I own the pHostBuffer.
         wl_buffer_destroy( m_pHostBuffer );
         m_pHostBuffer = nullptr;
@@ -982,7 +1006,9 @@ namespace gamescope
         {
             m_bCompositorAcquired = true;
             IncRef();
+            gsdiag::nFbHeld++;
         }
+        gsdiag::nAcquire++;
     }
 
     void CWaylandFb::OnCompositorRelease()
@@ -990,13 +1016,16 @@ namespace gamescope
         // Compositor has released us, decrement rc.
         //assert( m_bCompositorAcquired );
 
+        gsdiag::nRelease++;
         if ( m_bCompositorAcquired )
         {
             m_bCompositorAcquired = false;
+            gsdiag::nFbHeld--;
             DecRef();
         }
         else
         {
+            gsdiag::nStrayRelease++;
             xdg_log.errorf( "Compositor released us but we were not acquired. Oh no." );
         }
     }
@@ -1495,6 +1524,11 @@ namespace gamescope
             if ( m_pFrame )
             {
                 struct wp_presentation_feedback *pFeedback = wp_presentation_feedback( m_pBackend->GetPresentation(), m_pSurface );
+                gsdiag::nFeedbackReq++;
+                {
+                    std::scoped_lock lock( gsdiag::s_FeedbackLock );
+                    gsdiag::s_FeedbackCommitTime[ pFeedback ] = gsdiag::NowNs();
+                }
                 wp_presentation_feedback_add_listener( pFeedback, &s_PresentationFeedbackListener, this );
             }
 
@@ -1701,6 +1735,9 @@ namespace gamescope
 
     void CWaylandPlane::Present( const FrameInfo_t::Layer_t *pLayer )
     {
+        gsdiag::nPresentCalls++;
+        if ( !pLayer || pLayer->tex == nullptr )
+            gsdiag::nNoBuffer++;
         CWaylandFb *pWaylandFb = pLayer && pLayer->tex != nullptr ? static_cast<CWaylandFb*>( pLayer->tex->GetBackendFb()->EnsureImported() ) : nullptr;
         wl_buffer *pBuffer = pWaylandFb ? pWaylandFb->GetHostBuffer() : nullptr;
 
@@ -1827,6 +1864,38 @@ namespace gamescope
         uint64_t ulTime = ( ( ( uint64_t( uTVSecHi ) << 32ul ) | uTVSecLo ) * 1'000'000'000lu ) +
                           ( uint64_t( uTVNSec ) );
 
+        gsdiag::nPresented++;
+        {
+            std::scoped_lock lock( gsdiag::s_FeedbackLock );
+            auto it = gsdiag::s_FeedbackCommitTime.find( pFeedback );
+            if ( it != gsdiag::s_FeedbackCommitTime.end() )
+            {
+                if ( ulTime > it->second )
+                    gsdiag::feedbackLatency.Add( ulTime - it->second );
+                gsdiag::s_FeedbackCommitTime.erase( it );
+            }
+        }
+        if ( gsdiag::s_ulLastPresentedNs && ulTime > gsdiag::s_ulLastPresentedNs )
+        {
+            uint64_t ulGap = ulTime - gsdiag::s_ulLastPresentedNs;
+            gsdiag::presentGap.Add( ulGap );
+            if ( ulGap > 50'000'000ull )
+                gsdiag::OnPresentedSpike( double( ulGap ) / 1e6 );
+        }
+        gsdiag::s_ulLastPresentedNs = ulTime;
+        if ( uRefreshCycle )
+        {
+            uint64_t ulMin = gsdiag::ulCycleMin.load();
+            if ( !ulMin || uRefreshCycle < ulMin )
+                gsdiag::ulCycleMin = uRefreshCycle;
+            gsdiag::StoreMax( gsdiag::ulCycleMax, uRefreshCycle );
+            gsdiag::nHostFixed++;
+        }
+        else
+        {
+            gsdiag::nHostVRR++;
+        }
+
         if ( uRefreshCycle )
         {
             int32_t nRefresh = RefreshCycleTomHz( uRefreshCycle );
@@ -1853,6 +1922,11 @@ namespace gamescope
     }
     void CWaylandPlane::Wayland_PresentationFeedback_Discarded( struct wp_presentation_feedback *pFeedback )
     {
+        gsdiag::nDiscarded++;
+        {
+            std::scoped_lock lock( gsdiag::s_FeedbackLock );
+            gsdiag::s_FeedbackCommitTime.erase( pFeedback );
+        }
         wp_presentation_feedback_destroy( pFeedback );
 
         // Nudge so that steamcompmgr releases commits.

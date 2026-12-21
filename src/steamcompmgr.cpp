@@ -126,12 +126,110 @@ static const int g_nBaseCursorScale = 36;
 
 #define GPUVIS_TRACE_IMPLEMENTATION
 #include "gpuvis_trace_utils.h"
+#include "diag.hpp"
+
+#include <filesystem>
 
 LogScope xwm_log("xwm");
 LogScope focus_log("focus");
 LogScope present_timing_log("present_timing");
 LogScope g_WaitableLog("waitable");
 LogScope non_toplevel_log("non_toplevel");
+static LogScope diag_log("diag");
+
+namespace gsdiag
+{
+    static uint64_t s_ulStartNs = 0, s_ulLastPrintNs = 0;
+    static std::atomic<uint64_t> s_ulLastSpikeLogNs{ 0 }, s_nSpikesSinceLog{ 0 };
+
+    static void ProcessStats( long &lRssMb, int &nFds, int &nThreads )
+    {
+        lRssMb = -1;
+        if ( FILE *f = fopen( "/proc/self/statm", "r" ) )
+        {
+            long lSize = 0, lRes = 0;
+            if ( fscanf( f, "%ld %ld", &lSize, &lRes ) == 2 )
+                lRssMb = lRes * ( sysconf( _SC_PAGESIZE ) / 1024 ) / 1024;
+            fclose( f );
+        }
+        std::error_code ec;
+        nFds = 0;
+        for ( auto it = std::filesystem::directory_iterator( "/proc/self/fd", ec ); !ec && it != std::filesystem::directory_iterator(); it.increment( ec ) )
+            nFds++;
+        nThreads = 0;
+        for ( auto it = std::filesystem::directory_iterator( "/proc/self/task", ec ); !ec && it != std::filesystem::directory_iterator(); it.increment( ec ) )
+            nThreads++;
+    }
+
+    void OnPresentedSpike( double flGapMs )
+    {
+        // Called from the Wayland thread; log at most once a second, counting the rest.
+        uint64_t ulNow = get_time_in_nanos();
+        if ( ulNow - s_ulLastSpikeLogNs.load() < 1'000'000'000ull )
+        {
+            s_nSpikesSinceLog++;
+            return;
+        }
+        s_ulLastSpikeLogNs = ulNow;
+        diag_log.infof( "spike: %.1fms between frames reaching the screen (+%llu more since the last spike line)",
+            flGapMs, (unsigned long long) s_nSpikesSinceLog.exchange( 0 ) );
+    }
+
+    void MaybePrint()
+    {
+        nLoops++;
+        uint64_t ulNow = get_time_in_nanos();
+        if ( !s_ulStartNs )
+            s_ulStartNs = s_ulLastPrintNs = ulNow;
+        if ( ulNow - s_ulLastPrintNs < 5'000'000'000ull )
+            return;
+        const double flSecs = double( ulNow - s_ulLastPrintNs ) / 1e9;
+        const double flT = double( ulNow - s_ulStartNs ) / 1e9;
+        s_ulLastPrintNs = ulNow;
+        auto PerSec = [flSecs]( std::atomic<uint64_t> &a ) { return double( a.exchange( 0 ) ) / flSecs; };
+
+        double gapA, gapM, latA, latM, lateA, lateM, drawA, drawM, rollA, rollM, offA, offM, errA, errM, paintA, paintM, cgapA, cgapM;
+        presentGap.Take( gapA, gapM );
+        feedbackLatency.Take( latA, latM );
+        wakeLate.Take( lateA, lateM );
+        drawTime.Take( drawA, drawM );
+        rollingDraw.Take( rollA, rollM );
+        wakeOffset.Take( offA, offM );
+        vblankError.Take( errA, errM );
+        paintTime.Take( paintA, paintM );
+        commitGap.Take( cgapA, cgapM );
+
+        const double flPresented = PerSec( nPresented );
+        const unsigned long long nDisc = nDiscarded.exchange( 0 ), nVrr = nHostVRR.exchange( 0 ), nFix = nHostFixed.exchange( 0 );
+        const double flCycMin = ulCycleMin.exchange( 0 ) / 1e6, flCycMax = ulCycleMax.exchange( 0 ) / 1e6;
+        diag_log.infof( "t=%.0fs host: presented=%.1f/s gap avg=%.2f max=%.2fms latency avg=%.2f max=%.2fms "
+                        "discarded=%llu vrr=%llu fixed=%llu cycle=%.3f-%.3fms out_refresh=%.3fhz | "
+                        "fb alive=%lld held=%lld acq=%llu rel=%llu stray=%llu present_calls=%llu nobuf=%llu fb_req=%llu",
+            flT, flPresented, gapA, gapM, latA, latM, nDisc, nVrr, nFix, flCycMin, flCycMax, g_nOutputRefresh / 1000.0,
+            (long long) nFbAlive.load(), (long long) nFbHeld.load(),
+            (unsigned long long) nAcquire.exchange( 0 ), (unsigned long long) nRelease.exchange( 0 ),
+            (unsigned long long) nStrayRelease.exchange( 0 ), (unsigned long long) nPresentCalls.exchange( 0 ),
+            (unsigned long long) nNoBuffer.exchange( 0 ), (unsigned long long) nFeedbackReq.exchange( 0 ) );
+
+        const double flWakeups = PerSec( nWakeups );
+        diag_log.infof( "t=%.0fs vblank: wakeups=%.1f/s late avg=%.2f max=%.2fms interval=%.3fms offset avg=%.2f max=%.2fms "
+                        "draw avg=%.2f max=%.2fms rolling avg=%.2f max=%.2fms vblank_err avg=%.2f max=%.2fms late_vblanks=%llu",
+            flT, flWakeups, lateA, lateM, ulInterval.load() / 1e6, offA, offM,
+            drawA, drawM, rollA, rollM, errA, errM, (unsigned long long) nLateVBlank.exchange( 0 ) );
+
+        long lRssMb; int nFds, nThreads;
+        ProcessStats( lRssMb, nFds, nThreads );
+        const double flLoops = PerSec( nLoops ), flPasses = PerSec( nVBlankPasses ), flPaints = PerSec( nPaints ),
+                     flNoPaint = PerSec( nVBlankNoPaint ), flCommits = PerSec( nCommits ), flFrameDone = PerSec( nFrameDone );
+        diag_log.infof( "t=%.0fs compmgr: loops=%.0f/s vblank_passes=%.1f/s paints=%.1f/s vblank_no_paint=%.1f/s paint avg=%.2f max=%.2fms "
+                        "commits=%.1f/s dup=%llu gap avg=%.2f max=%.2fms frame_done=%.1f/s blocked=%llu fifo_deferred=%llu backlog_max=%llu | "
+                        "rss=%ldMB fds=%d threads=%d",
+            flT, flLoops, flPasses, flPaints, flNoPaint, paintA, paintM,
+            flCommits, (unsigned long long) nDupCommits.exchange( 0 ), cgapA, cgapM, flFrameDone,
+            (unsigned long long) nCommitBlocked.exchange( 0 ), (unsigned long long) nFifoDeferred.exchange( 0 ),
+            (unsigned long long) ulBacklogMax.exchange( 0 ), lRssMb, nFds, nThreads );
+    }
+}
 
 gamescope::ConVar<bool> cv_overlay_unmultiplied_alpha{ "overlay_unmultiplied_alpha", false };
 
@@ -7643,6 +7741,7 @@ steamcompmgr_flush_frame_done( steamcompmgr_win_t *w )
 
 		w->unlockedForFrameCallback = false;
 		w->receivedDoneCommit = false;
+		gsdiag::nFrameDone++;
 
 		// Step from the schedule a pass met, so wakeup latency does not accumulate into the limited rate.
 		const uint64_t ulNow = timespec_to_nanos( now );
@@ -9000,17 +9099,22 @@ void handle_done_commits_xwayland( xwayland_ctx_t *ctx, bool vblank, uint64_t vb
 		if (entry.fifo && (!entry_vblank || fifo_win_seqs.count(entry.winSeq) > 0))
 		{
 			commits_before_their_time.push_back( entry );
+			gsdiag::nFifoDeferred++;
 			continue;
 		}
 
 		const auto result = handle_done_commit( entry_win, entry, now );
 		if ( result == gamescope::CommitQueue::SelectionResult::Blocked )
+		{
 			commits_before_their_time.push_back( entry );
+			gsdiag::nCommitBlocked++;
+		}
 		else if ( result == gamescope::CommitQueue::SelectionResult::Ready && entry.fifo )
 			fifo_win_seqs.insert(entry.winSeq);
 	}
 
 	ctx->doneCommits->listCommitsDone.swap( commits_before_their_time );
+	gsdiag::StoreMax( gsdiag::ulBacklogMax, ctx->doneCommits->listCommitsDone.size() );
 }
 
 void handle_done_commits_xdg( bool vblank, uint64_t vblank_idx )
@@ -9051,17 +9155,22 @@ void handle_done_commits_xdg( bool vblank, uint64_t vblank_idx )
 		if (entry.fifo && (!entry_vblank || fifo_win_seqs.count(entry.winSeq) > 0))
 		{
 			commits_before_their_time.push_back( entry );
+			gsdiag::nFifoDeferred++;
 			continue;
 		}
 		
 		const auto result = handle_done_commit( entry_win, entry, now );
 		if ( result == gamescope::CommitQueue::SelectionResult::Blocked )
+		{
 			commits_before_their_time.push_back( entry );
+			gsdiag::nCommitBlocked++;
+		}
 		else if ( result == gamescope::CommitQueue::SelectionResult::Ready && entry.fifo )
 			fifo_win_seqs.insert(entry.winSeq);
 	}
 
 	g_steamcompmgr_xdg_done_commits->listCommitsDone.swap( commits_before_their_time );
+	gsdiag::StoreMax( gsdiag::ulBacklogMax, g_steamcompmgr_xdg_done_commits->listCommitsDone.size() );
 }
 
 gamescope::ConVar<bool> cv_mangoapp_use_output_timing{ "mangoapp_use_output_timing", true };
@@ -9413,6 +9522,7 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
 		wlr_buffer_unlock( buf );
 		wlserver_unlock();
 		xwm_log.debugf( "got the same buffer committed twice, ignoring." );
+		gsdiag::nDupCommits++;
 
 		// If we have a duplicated commit + frame callback, ensure that is signalled.
 		// This matches Mutter and Weston behavior, so it's plausible that some application relies on forward progress.
@@ -9421,6 +9531,15 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
 		return;
 	}
 
+	{
+		static std::unordered_map<uint64_t, uint64_t> s_LastCommitTime;
+		const uint64_t ulCommitNow = get_time_in_nanos();
+		uint64_t &ulLast = s_LastCommitTime[ w->seq ];
+		if ( ulLast && ulCommitNow - ulLast < 2'000'000'000ull )
+			gsdiag::commitGap.Add( ulCommitNow - ulLast );
+		ulLast = ulCommitNow;
+		gsdiag::nCommits++;
+	}
 	gamescope::Rc<commit_t> newCommit = import_commit(
 		w,
 		reslistentry.surf,
@@ -11236,7 +11355,9 @@ steamcompmgr_main(int argc, char **argv)
 		{
 			g_SteamCompMgrVBlankTime = *pendingVBlank;
 			vblank = true;
+			gsdiag::nVBlankPasses++;
 		}
+		gsdiag::MaybePrint();
 
 		if ( g_bRun == false )
 		{
@@ -11931,9 +12052,16 @@ steamcompmgr_main(int argc, char **argv)
 
 			if ( bShouldPaint )
 			{
+				const uint64_t ulPaintStart = get_time_in_nanos();
 				paint_all( pPaintFocus, eFlipType == FlipType::Async, bRepeatFrame );
+				gsdiag::paintTime.Add( get_time_in_nanos() - ulPaintStart );
+				gsdiag::nPaints++;
 
 				bPainted = true;
+			}
+			else if ( vblank )
+			{
+				gsdiag::nVBlankNoPaint++;
 			}
 		}
 

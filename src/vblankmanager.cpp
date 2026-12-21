@@ -20,6 +20,7 @@
 #include "steamcompmgr.hpp"
 #include "main.hpp"
 #include "refresh_rate.h"
+#include "diag.hpp"
 
 LogScope g_VBlankLog("vblank");
 
@@ -192,11 +193,18 @@ namespace gamescope
 			// If this is not a pre-emptive re-arming, then update
 			// the rolling internal max draw time for next time.
 			if ( !bPreemptive )
+			{
 				m_ulRollingMaxDrawTime = ulNewRollingDrawTime;
+				gsdiag::drawTime.Add( ulDrawTime );
+				gsdiag::rollingDraw.Add( ulNewRollingDrawTime );
+			}
 
 			ulOffset = ulNewRollingDrawTime + ulRedZone;
 			// The wake must land after the anchoring vblank is reported, or Next() slips it a whole refresh.
 			ulOffset = std::min( ulOffset, ulRefreshInterval - std::min( ulRedZone, ulRefreshInterval / 2 ) );
+
+			if ( !bPreemptive )
+				gsdiag::wakeOffset.Add( ulOffset );
 
 			if ( vblank_debug && !bPreemptive )
 				VBlankDebugSpew( ulOffset, ulDrawTime, ulRedZone );
@@ -216,6 +224,8 @@ namespace gamescope
 			if ( vblank_debug && !bPreemptive )
 				VBlankDebugSpew( ulOffset, ulDrawTime, ulRedZone );
 		}
+
+		gsdiag::ulInterval = ulRefreshInterval;
 
 		return VBlank::Next(
 		{
@@ -249,6 +259,18 @@ namespace gamescope
 
 	void CVBlankTimer::MarkVBlank( uint64_t ulNanos, bool bReArmTimer )
 	{
+		{
+			std::unique_lock lock( m_ScheduleMutex );
+			const uint64_t ulTarget = m_LastVBlankSchedule.ulTargetVBlank;
+			if ( ulTarget )
+			{
+				const uint64_t ulErr = ulNanos > ulTarget ? ulNanos - ulTarget : ulTarget - ulNanos;
+				gsdiag::vblankError.Add( ulErr );
+				const uint64_t ulInterval = gsdiag::ulInterval.load();
+				if ( ulInterval && ulNanos > ulTarget + ulInterval / 2 )
+					gsdiag::nLateVBlank++;
+			}
+		}
 		m_ulLastVBlank = ulNanos;
 		if ( bReArmTimer )
 		{
@@ -346,6 +368,13 @@ namespace gamescope
 
 			// Disarm the timer if it was armed.
 			m_bArmed = false;
+
+			gsdiag::nWakeups++;
+			{
+				const uint64_t ulNow = get_time_in_nanos();
+				const uint64_t ulPoint = m_TimerFDSchedule.ulScheduledWakeupPoint;
+				gsdiag::wakeLate.Add( ulNow > ulPoint ? ulNow - ulPoint : 0 );
+			}
 
 			m_LastVBlankSchedule = m_TimerFDSchedule;
 			m_PendingVBlank = VBlankTime
