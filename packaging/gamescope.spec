@@ -19,7 +19,7 @@ compositor. Built from the diag branch of a personal fork.
 %setup -q -n gamescope
 
 %build
-# Fedora's %meson forbids downloads; gamescope fetches glm and stb through meson wrap files.
+# Fedora's meson macro forbids downloads; gamescope fetches glm and stb through meson wrap files.
 %meson --auto-features=auto --wrap-mode=default \
     -Dpipewire=enabled \
     -Dforce_fallback_for=stb,wlroots,libliftoff,vkroots \
