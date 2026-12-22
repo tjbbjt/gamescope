@@ -61,6 +61,7 @@ struct commit_t final : public gamescope::RcObject, public gamescope::IWaitable,
 	}
 
 	uint64_t commitID = 0;
+	uint64_t ulDiagCreatedNs = 0;
 	bool done = false;
 	std::atomic<bool> abandoned = false;
 	bool async = false;

@@ -230,6 +230,15 @@ namespace gsdiag
             (unsigned long long) nCommitBlocked.exchange( 0 ), (unsigned long long) nFifoDeferred.exchange( 0 ),
             (unsigned long long) ulBacklogMax.exchange( 0 ), lRssMb, nFds, nThreads );
 
+        double acqA, acqM, lifeA, lifeM, relA, relM;
+        acquireWait.Take( acqA, acqM );
+        commitLife.Take( lifeA, lifeM );
+        releaseHold.Take( relA, relM );
+        diag_log.infof( "t=%.0fs frames: gpu_wait avg=%.2f max=%.2fms | held_by_gamescope avg=%.2f max=%.2fms alive=%lld max=%llu | "
+                        "release_point_hold avg=%.2f max=%.2fms alive=%lld max=%llu",
+            flT, acqA, acqM, lifeA, lifeM, (long long) nCommitsAlive.load(), (unsigned long long) ulCommitsAliveMax.exchange( 0 ),
+            relA, relM, (long long) nReleasePointsAlive.load(), (unsigned long long) ulReleaseAliveMax.exchange( 0 ) );
+
         DiagPrintShm( flT );
     }
 }
@@ -1942,9 +1951,11 @@ static void DiagPrintShm( double flT )
 	uint32_t uDropped = 0;
 	for ( const auto &g : groups )
 		uDropped += g.uDropped;
-	diag_log.infof( "t=%.0fs shm: live=%u held_after_client_destroyed=%u created=+%u destroyed=+%u | pending_commits max=%llu superseded=+%llu",
+	diag_log.infof( "t=%.0fs shm: live=%u held_after_client_destroyed=%u created=+%u destroyed=+%u | pending_commits max=%llu superseded=+%llu | "
+	                "orphan_frame_callbacks max=%llu answered=+%llu",
 		flT, uTotal, uDropped, uCreated - s_uLastCreated, uDestroyed - s_uLastDestroyed,
-		(unsigned long long) gsdiag::ulPendingMax.exchange( 0 ), (unsigned long long) gsdiag::nPendingSuperseded.exchange( 0 ) );
+		(unsigned long long) gsdiag::ulPendingMax.exchange( 0 ), (unsigned long long) gsdiag::nPendingSuperseded.exchange( 0 ),
+		(unsigned long long) gsdiag::ulOrphanCallbacksMax.exchange( 0 ), (unsigned long long) gsdiag::nOrphanFrameDone.exchange( 0 ) );
 	s_uLastCreated = uCreated;
 	s_uLastDestroyed = uDestroyed;
 

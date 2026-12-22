@@ -81,6 +81,7 @@ namespace gamescope
 
         std::shared_ptr<CTimeline> m_pTimeline;
         uint64_t m_ulPoint = 0;
+        uint64_t m_ulDiagCreatedNs = 0;
 
     };
 

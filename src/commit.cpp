@@ -12,9 +12,13 @@ commit_t::commit_t()
 {
     static uint64_t maxCommmitID = 0;
     commitID = ++maxCommmitID;
+    ulDiagCreatedNs = gsdiag::NowNs();
+    gsdiag::StoreMax( gsdiag::ulCommitsAliveMax, uint64_t( ++gsdiag::nCommitsAlive ) );
 }
 commit_t::~commit_t()
 {
+    gsdiag::commitLife.Add( gsdiag::NowNs() - ulDiagCreatedNs );
+    gsdiag::nCommitsAlive--;
     {
         std::unique_lock lock( m_WaitableCommitStateMutex );
         CloseFenceInternal();
@@ -71,6 +75,7 @@ void commit_t::Signal()
 {
     uint64_t now = get_time_in_nanos();
     present_time = now;
+    gsdiag::acquireWait.Add( gsdiag::NowNs() - ulDiagCreatedNs );
 
     // TODO: Move this so it's called in the main loop.
     // Instead of looping over all the windows like before.

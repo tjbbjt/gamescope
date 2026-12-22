@@ -525,6 +525,23 @@ void xwayland_surface_commit(struct wlr_surface *wlr_surface) {
 		}
 		g_PendingCommits.emplace_back( std::move( entry ) );
 		gsdiag::StoreMax( gsdiag::ulPendingMax, g_PendingCommits.size() );
+
+		// Diagnostics: gamescope only sends frame-done events to window surfaces, so frame
+		// callbacks requested by a windowless surface are never answered. Measure how many pile
+		// up; optionally answer them right away to test whether that matters.
+		gsdiag::StoreMax( gsdiag::ulOrphanCallbacksMax, uint64_t( wl_list_length( &wlr_surface->current.frame_callback_list ) ) );
+		static const bool s_bAnswerOrphanFrames = []
+		{
+			const char *pszEnv = getenv( "GAMESCOPE_DIAG_ORPHAN_FRAME_DONE" );
+			return pszEnv && pszEnv[0] == '1';
+		}();
+		if ( s_bAnswerOrphanFrames )
+		{
+			timespec now;
+			clock_gettime( CLOCK_MONOTONIC, &now );
+			wlr_surface_send_frame_done( wlr_surface, &now );
+			gsdiag::nOrphanFrameDone++;
+		}
 	}
 }
 

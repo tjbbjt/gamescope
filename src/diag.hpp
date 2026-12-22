@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <time.h>
 #include <sys/types.h>
 #include <vector>
 
@@ -85,8 +86,25 @@ namespace gsdiag
         uint32_t uOldestAgeS = 0;  // age of the oldest live buffer in this group
         int32_t nWidth = 0, nHeight = 0;
     };
+    inline uint64_t NowNs()
+    {
+        timespec ts;
+        clock_gettime( CLOCK_MONOTONIC, &ts );
+        return uint64_t( ts.tv_sec ) * 1'000'000'000ull + uint64_t( ts.tv_nsec );
+    }
+
+    // --- Life of each client frame inside gamescope ---
+    inline Stat acquireWait;   // frame received -> client's GPU work finished (acquire fence)
+    inline Stat commitLife;    // frame received -> gamescope drops it (implicit-sync buffer can go back)
+    inline Stat releaseHold;   // explicit-sync release point created -> signalled (buffer given back)
+    inline std::atomic<int64_t> nCommitsAlive{ 0 }, nReleasePointsAlive{ 0 };
+    inline std::atomic<uint64_t> ulCommitsAliveMax{ 0 }, ulReleaseAliveMax{ 0 };
+
     // Commits queued for surfaces that have no window (yet); see wlserver.cpp.
     inline std::atomic<uint64_t> nPendingSuperseded{ 0 }, ulPendingMax{ 0 };
+    // Frame callbacks waiting on windowless surfaces (e.g. Xwayland's cursor), which gamescope
+    // never answers; and how many we answered when GAMESCOPE_DIAG_ORPHAN_FRAME_DONE=1.
+    inline std::atomic<uint64_t> ulOrphanCallbacksMax{ 0 }, nOrphanFrameDone{ 0 };
 
     void ShmTextureRef( struct wlr_buffer *pBuffer, int nDelta );   // rendervulkan.cpp (wayland thread)
     void ShmTagOwner( struct wlr_buffer *pBuffer, struct wlr_surface *pSurface, int eKind, uint32_t uX11Window ); // wlserver.cpp

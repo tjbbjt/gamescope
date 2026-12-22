@@ -10,6 +10,7 @@
 #include <wlr/render/drm_syncobj.h>
 #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include "wlr_end.hpp"
+#include "diag.hpp"
 
 namespace gamescope
 {
@@ -114,6 +115,11 @@ namespace gamescope
         : m_pTimeline{ std::move( pTimeline ) }
         , m_ulPoint{ ulPoint }
     {
+        if ( ShouldSignalOnDestruction() )
+        {
+            m_ulDiagCreatedNs = gsdiag::NowNs();
+            gsdiag::StoreMax( gsdiag::ulReleaseAliveMax, uint64_t( ++gsdiag::nReleasePointsAlive ) );
+        }
     }
 
     template <TimelinePointType Type>
@@ -121,6 +127,8 @@ namespace gamescope
     {
         if ( ShouldSignalOnDestruction() )
         {
+            gsdiag::releaseHold.Add( gsdiag::NowNs() - m_ulDiagCreatedNs );
+            gsdiag::nReleasePointsAlive--;
             const uint32_t uHandle = m_pTimeline->GetSyncobjHandle();
 
             int32_t nRet = 0;

@@ -68,12 +68,6 @@ namespace gsdiag
     static std::unordered_map<const void *, uint64_t> s_FeedbackCommitTime;
     static uint64_t s_ulLastPresentedNs = 0;
 
-    static uint64_t NowNs()
-    {
-        timespec ts;
-        clock_gettime( CLOCK_MONOTONIC, &ts );
-        return uint64_t( ts.tv_sec ) * 1'000'000'000ull + uint64_t( ts.tv_nsec );
-    }
 }
 
 static const char *GAMESCOPE_proxy_tag = "gamescope-proxy";
