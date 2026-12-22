@@ -1942,8 +1942,9 @@ static void DiagPrintShm( double flT )
 	uint32_t uDropped = 0;
 	for ( const auto &g : groups )
 		uDropped += g.uDropped;
-	diag_log.infof( "t=%.0fs shm: live=%u held_after_client_destroyed=%u created=+%u destroyed=+%u",
-		flT, uTotal, uDropped, uCreated - s_uLastCreated, uDestroyed - s_uLastDestroyed );
+	diag_log.infof( "t=%.0fs shm: live=%u held_after_client_destroyed=%u created=+%u destroyed=+%u | pending_commits max=%llu superseded=+%llu",
+		flT, uTotal, uDropped, uCreated - s_uLastCreated, uDestroyed - s_uLastDestroyed,
+		(unsigned long long) gsdiag::ulPendingMax.exchange( 0 ), (unsigned long long) gsdiag::nPendingSuperseded.exchange( 0 ) );
 	s_uLastCreated = uCreated;
 	s_uLastDestroyed = uDestroyed;
 

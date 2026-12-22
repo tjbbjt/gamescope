@@ -500,7 +500,31 @@ void xwayland_surface_commit(struct wlr_surface *wlr_surface) {
 	}
 	else
 	{
+		// This surface has no window role yet. For an Xwayland window that is normal for a
+		// moment, until Xwayland tells us which X window it belongs to; then the queued commit
+		// is replayed. But some surfaces never get a window: Xwayland's cursor surface commits a
+		// new buffer for every cursor shape. Queuing every one of those holds each buffer (and
+		// its shared memory) for as long as the surface lives, so the list grows all session.
+		// Only the newest commit matters once a window does appear, so drop the older one.
+		for ( auto it = g_PendingCommits.begin(); it != g_PendingCommits.end(); )
+		{
+			if ( it->surf == wlr_surface )
+			{
+				ResListEntry_t superseded = std::move( *it );
+				wlserver_present_timing_discard( superseded.present_timing );
+				wlserver_presentation_feedback_discard( superseded.presentation_feedbacks );
+				// We owned the buffer lock, so unlock it here.
+				wlr_buffer_unlock( superseded.buf );
+				it = g_PendingCommits.erase( it );
+				gsdiag::nPendingSuperseded++;
+			}
+			else
+			{
+				it++;
+			}
+		}
 		g_PendingCommits.emplace_back( std::move( entry ) );
+		gsdiag::StoreMax( gsdiag::ulPendingMax, g_PendingCommits.size() );
 	}
 }
 

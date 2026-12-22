@@ -85,6 +85,9 @@ namespace gsdiag
         uint32_t uOldestAgeS = 0;  // age of the oldest live buffer in this group
         int32_t nWidth = 0, nHeight = 0;
     };
+    // Commits queued for surfaces that have no window (yet); see wlserver.cpp.
+    inline std::atomic<uint64_t> nPendingSuperseded{ 0 }, ulPendingMax{ 0 };
+
     void ShmTextureRef( struct wlr_buffer *pBuffer, int nDelta );   // rendervulkan.cpp (wayland thread)
     void ShmTagOwner( struct wlr_buffer *pBuffer, struct wlr_surface *pSurface, int eKind, uint32_t uX11Window ); // wlserver.cpp
     void ShmCommitRef( struct wlr_buffer *pBuffer, int nDelta );    // commit lifetime (any thread)
