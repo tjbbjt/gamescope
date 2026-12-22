@@ -2677,6 +2677,14 @@ namespace gamescope
     }
     void CWaylandBackend::Wayland_Output_Mode( wl_output *pOutput, uint32_t uFlags, int32_t nWidth, int32_t nHeight, int32_t nRefresh )
     {
+        // A compositor may advertise several modes for an output; only the one flagged
+        // "current" is what the display is actually running. Taking whichever mode was
+        // announced last can leave us believing the display is at some other rate.
+        xdg_log.debugf( "host output mode: %dx%d @ %.3fhz%s%s", nWidth, nHeight, nRefresh / 1000.0,
+            ( uFlags & WL_OUTPUT_MODE_CURRENT ) ? " (current)" : "",
+            ( uFlags & WL_OUTPUT_MODE_PREFERRED ) ? " (preferred)" : "" );
+        if ( !( uFlags & WL_OUTPUT_MODE_CURRENT ) )
+            return;
         m_pOutputs[ pOutput ].nRefresh = nRefresh;
     }
     void CWaylandBackend::Wayland_Output_Done( wl_output *pOutput )
