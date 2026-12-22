@@ -84,6 +84,159 @@
 #include <list>
 #include <set>
 
+#include "diag.hpp"
+#include <unordered_map>
+
+// ---- Diagnostics (local fork): track wl_shm client buffers ----
+// For every shared-memory buffer a client gives us, remember which window it belongs to and
+// who still holds it (wlroots texture, gamescope commits, other locks). A buffer the client
+// already destroyed but that we still lock is a leak: its memfd stays open in our process.
+namespace gsdiag
+{
+    struct ShmEntry
+    {
+        wlr_buffer *pBuffer = nullptr;
+        wl_listener destroy{};
+        uint64_t ulCreatedNs = 0;
+        int eKind = ShmOwnerUnknown;
+        uint32_t uX11Window = 0;
+        pid_t nPid = -1;
+        int32_t nTexRefs = 0;
+        int32_t nCommitRefs = 0;
+    };
+
+    static std::mutex s_ShmLock;
+    static std::unordered_map<wlr_buffer *, ShmEntry *> s_ShmBuffers;
+    static uint64_t s_ulShmCreated = 0, s_ulShmDestroyed = 0;
+
+    static uint64_t ShmNowNs()
+    {
+        timespec ts;
+        clock_gettime( CLOCK_MONOTONIC, &ts );
+        return uint64_t( ts.tv_sec ) * 1'000'000'000ull + uint64_t( ts.tv_nsec );
+    }
+
+    static void ShmOnBufferDestroy( wl_listener *pListener, void * )
+    {
+        ShmEntry *pEntry = wl_container_of( pListener, pEntry, destroy );
+        {
+            std::scoped_lock lock( s_ShmLock );
+            s_ShmBuffers.erase( pEntry->pBuffer );
+            s_ulShmDestroyed++;
+        }
+        wl_list_remove( &pEntry->destroy.link );
+        delete pEntry;
+    }
+
+    // Must be called on the Wayland thread (wlserver lock held) for a new buffer.
+    static ShmEntry *ShmFindOrTrack( wlr_buffer *pBuffer, bool bCreate )
+    {
+        if ( !pBuffer )
+            return nullptr;
+        {
+            std::scoped_lock lock( s_ShmLock );
+            auto it = s_ShmBuffers.find( pBuffer );
+            if ( it != s_ShmBuffers.end() )
+                return it->second;
+        }
+        if ( !bCreate )
+            return nullptr;
+
+        wlr_shm_attributes attribs;
+        if ( !wlr_buffer_get_shm( pBuffer, &attribs ) )
+            return nullptr;
+
+        ShmEntry *pEntry = new ShmEntry;
+        pEntry->pBuffer = pBuffer;
+        pEntry->ulCreatedNs = ShmNowNs();
+        pEntry->destroy.notify = ShmOnBufferDestroy;
+        wl_signal_add( &pBuffer->events.destroy, &pEntry->destroy );
+        {
+            std::scoped_lock lock( s_ShmLock );
+            s_ShmBuffers[ pBuffer ] = pEntry;
+            s_ulShmCreated++;
+        }
+        return pEntry;
+    }
+
+    void ShmTextureRef( wlr_buffer *pBuffer, int nDelta )
+    {
+        ShmEntry *pEntry = ShmFindOrTrack( pBuffer, nDelta > 0 );
+        if ( !pEntry )
+            return;
+        std::scoped_lock lock( s_ShmLock );
+        pEntry->nTexRefs += nDelta;
+    }
+
+    void ShmCommitRef( wlr_buffer *pBuffer, int nDelta )
+    {
+        // Commits are created on the steamcompmgr thread; only count buffers we already track.
+        std::scoped_lock lock( s_ShmLock );
+        auto it = s_ShmBuffers.find( pBuffer );
+        if ( it != s_ShmBuffers.end() )
+            it->second->nCommitRefs += nDelta;
+    }
+
+    void ShmTagOwner( wlr_buffer *pBuffer, wlr_surface *pSurface, int eKind, uint32_t uX11Window )
+    {
+        ShmEntry *pEntry = ShmFindOrTrack( pBuffer, true );
+        if ( !pEntry )
+            return;
+        pid_t nPid = -1;
+        if ( pSurface && pSurface->resource )
+        {
+            if ( wl_client *pClient = wl_resource_get_client( pSurface->resource ) )
+                wl_client_get_credentials( pClient, &nPid, nullptr, nullptr );
+        }
+        std::scoped_lock lock( s_ShmLock );
+        pEntry->eKind = eKind;
+        pEntry->uX11Window = uX11Window;
+        pEntry->nPid = nPid;
+    }
+
+    std::vector<ShmGroup> ShmSnapshot( uint32_t *puTotal, uint32_t *puCreated, uint32_t *puDestroyed )
+    {
+        // Holding s_ShmLock keeps buffers alive while we read them: the destroy
+        // listener above has to take the same lock before the buffer goes away.
+        std::scoped_lock lock( s_ShmLock );
+        const uint64_t ulNow = ShmNowNs();
+        std::vector<ShmGroup> groups;
+        for ( auto &[ pBuffer, pEntry ] : s_ShmBuffers )
+        {
+            ShmGroup *pGroup = nullptr;
+            for ( ShmGroup &g : groups )
+            {
+                if ( g.eKind == pEntry->eKind && g.uX11Window == pEntry->uX11Window && g.nPid == pEntry->nPid )
+                {
+                    pGroup = &g;
+                    break;
+                }
+            }
+            if ( !pGroup )
+            {
+                groups.push_back( ShmGroup{ .eKind = pEntry->eKind, .uX11Window = pEntry->uX11Window, .nPid = pEntry->nPid } );
+                pGroup = &groups.back();
+            }
+            pGroup->uCount++;
+            if ( pBuffer->dropped )
+                pGroup->uDropped++;
+            if ( pEntry->nTexRefs > 0 )
+                pGroup->uTexRefs++;
+            if ( pEntry->nCommitRefs > 0 )
+                pGroup->uCommitRefs++;
+            pGroup->uLocks += uint32_t( pBuffer->n_locks );
+            pGroup->uOldestAgeS = std::max<uint32_t>( pGroup->uOldestAgeS, uint32_t( ( ulNow - pEntry->ulCreatedNs ) / 1'000'000'000ull ) );
+            pGroup->nWidth = pBuffer->width;
+            pGroup->nHeight = pBuffer->height;
+        }
+        std::sort( groups.begin(), groups.end(), []( const ShmGroup &a, const ShmGroup &b ) { return a.uCount > b.uCount; } );
+        if ( puTotal ) *puTotal = uint32_t( s_ShmBuffers.size() );
+        if ( puCreated ) *puCreated = uint32_t( s_ulShmCreated );
+        if ( puDestroyed ) *puDestroyed = uint32_t( s_ulShmDestroyed );
+        return groups;
+    }
+}
+
 static LogScope wl_log("wlserver");
 
 using namespace std::literals;
@@ -316,6 +469,10 @@ void xwayland_surface_commit(struct wlr_surface *wlr_surface) {
 	}
 
 	struct wlr_buffer *buf = wlr_buffer_lock( tex->buf );
+
+	gsdiag::ShmTagOwner( buf, wlr_surface,
+		wlserver_x11_surface_info ? gsdiag::ShmOwnerX11 : ( wlserver_xdg_surface_info ? gsdiag::ShmOwnerXdg : gsdiag::ShmOwnerOther ),
+		wlserver_x11_surface_info ? wlserver_x11_surface_info->x11_id : 0 );
 
 	gpuvis_trace_printf( "xwayland_surface_commit wlr_surface %p", wlr_surface );
 

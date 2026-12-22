@@ -2,6 +2,7 @@
 #include "rendervulkan.hpp"
 #include "steamcompmgr.hpp"
 #include "commit.h"
+#include "diag.hpp"
 
 #include "gpuvis_trace_utils.h"
 
@@ -29,6 +30,7 @@ commit_t::~commit_t()
         wlserver_presentation_feedback_discard(presentation_feedbacks);
         // presentation_feedbacks cleared by wlserver_presentation_feedback_discard
     }
+    gsdiag::ShmCommitRef( buf, -1 );
     wlr_buffer_unlock( buf );
     wlserver_unlock();
 }

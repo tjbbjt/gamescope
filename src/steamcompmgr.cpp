@@ -136,6 +136,7 @@ LogScope present_timing_log("present_timing");
 LogScope g_WaitableLog("waitable");
 LogScope non_toplevel_log("non_toplevel");
 static LogScope diag_log("diag");
+static void DiagPrintShm( double flT );
 
 namespace gsdiag
 {
@@ -228,6 +229,8 @@ namespace gsdiag
             flCommits, (unsigned long long) nDupCommits.exchange( 0 ), cgapA, cgapM, flFrameDone,
             (unsigned long long) nCommitBlocked.exchange( 0 ), (unsigned long long) nFifoDeferred.exchange( 0 ),
             (unsigned long long) ulBacklogMax.exchange( 0 ), lRssMb, nFds, nThreads );
+
+        DiagPrintShm( flT );
     }
 }
 
@@ -1930,6 +1933,62 @@ static steamcompmgr_win_t * find_win( xwayland_ctx_t *ctx, struct wlr_surface *s
 	return nullptr;
 }
 
+// Diagnostics: summary of shared-memory client buffers by owning window (see wlserver.cpp).
+static void DiagPrintShm( double flT )
+{
+	uint32_t uTotal = 0, uCreated = 0, uDestroyed = 0;
+	std::vector<gsdiag::ShmGroup> groups = gsdiag::ShmSnapshot( &uTotal, &uCreated, &uDestroyed );
+	static uint32_t s_uLastCreated = 0, s_uLastDestroyed = 0;
+	uint32_t uDropped = 0;
+	for ( const auto &g : groups )
+		uDropped += g.uDropped;
+	diag_log.infof( "t=%.0fs shm: live=%u held_after_client_destroyed=%u created=+%u destroyed=+%u",
+		flT, uTotal, uDropped, uCreated - s_uLastCreated, uDestroyed - s_uLastDestroyed );
+	s_uLastCreated = uCreated;
+	s_uLastDestroyed = uDestroyed;
+
+	gamescope_xwayland_server_t *pServer = wlserver_get_xwayland_server( 0 );
+	xwayland_ctx_t *ctx = pServer ? pServer->ctx.get() : nullptr;
+	int nShown = 0;
+	for ( const auto &g : groups )
+	{
+		if ( nShown++ == 5 )
+			break;
+		const char *pszKind = g.eKind == gsdiag::ShmOwnerX11 ? "x11" : g.eKind == gsdiag::ShmOwnerXdg ? "xdg" : g.eKind == gsdiag::ShmOwnerOther ? "other" : "untagged";
+		std::string sTitle = "?";
+		std::string sProc = "?";
+		if ( g.eKind == gsdiag::ShmOwnerX11 && ctx )
+		{
+			if ( steamcompmgr_win_t *w = find_win( ctx, (Window) g.uX11Window, false ) )
+			{
+				if ( w->title )
+					sTitle = *w->title;
+				sProc = w->pid_name.empty() ? std::to_string( w->pid ) : w->pid_name;
+			}
+			else
+			{
+				sTitle = "(no such window)";
+			}
+		}
+		if ( g.nPid > 0 && sProc == "?" )
+		{
+			char szPath[64];
+			snprintf( szPath, sizeof( szPath ), "/proc/%d/comm", g.nPid );
+			if ( FILE *f = fopen( szPath, "r" ) )
+			{
+				char szComm[64] = {};
+				if ( fgets( szComm, sizeof( szComm ), f ) )
+					sProc = std::string( szComm, strcspn( szComm, "\n" ) );
+				fclose( f );
+			}
+		}
+		diag_log.infof( "t=%.0fs shm owner: %s win=0x%x title='%s' proc=%s client_pid=%d | buffers=%u client_destroyed=%u "
+		                "tex=%u commits=%u locks=%u oldest=%us size=%dx%d",
+			flT, pszKind, g.uX11Window, sTitle.c_str(), sProc.c_str(), (int) g.nPid, g.uCount, g.uDropped,
+			g.uTexRefs, g.uCommitRefs, g.uLocks, g.uOldestAgeS, g.nWidth, g.nHeight );
+	}
+}
+
 static gamescope::CBufferMemoizer s_BufferMemos;
 
 // This really needs cleanup, this function is so silly...
@@ -1949,6 +2008,7 @@ import_commit (
 	commit->win_seq = w->seq;
 	commit->surf = surf;
 	commit->buf = buf;
+	gsdiag::ShmCommitRef( buf, +1 );
 	commit->async = async;
 	commit->fifo = fifo;
 	commit->is_steam = window_is_steam( w );

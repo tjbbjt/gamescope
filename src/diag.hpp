@@ -5,6 +5,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <sys/types.h>
+#include <vector>
+
+struct wlr_buffer;
+struct wlr_surface;
 
 namespace gsdiag
 {
@@ -63,6 +68,27 @@ namespace gsdiag
     inline std::atomic<uint64_t> nCommitBlocked{ 0 }, nFifoDeferred{ 0 }, ulBacklogMax{ 0 };
     inline Stat paintTime;       // CPU time inside paint_all
     inline Stat commitGap;       // time between commits from the same window
+
+    // --- Shared-memory (wl_shm) client buffers: who owns them and who still holds them ---
+    // Implemented in wlserver.cpp. Buffers are keyed by wlr_buffer pointer.
+    enum ShmOwnerKind : int { ShmOwnerUnknown = 0, ShmOwnerX11 = 1, ShmOwnerXdg = 2, ShmOwnerOther = 3 };
+    struct ShmGroup
+    {
+        int eKind = ShmOwnerUnknown;
+        uint32_t uX11Window = 0;   // X11 window id for ShmOwnerX11
+        pid_t nPid = -1;           // Wayland client process (Xwayland for X11 windows)
+        uint32_t uCount = 0;       // live buffers
+        uint32_t uDropped = 0;     // ...that the client already destroyed but we still hold
+        uint32_t uTexRefs = 0;     // ...held by a wlroots texture
+        uint32_t uCommitRefs = 0;  // ...held by a gamescope commit
+        uint32_t uLocks = 0;       // total wlr_buffer locks
+        uint32_t uOldestAgeS = 0;  // age of the oldest live buffer in this group
+        int32_t nWidth = 0, nHeight = 0;
+    };
+    void ShmTextureRef( struct wlr_buffer *pBuffer, int nDelta );   // rendervulkan.cpp (wayland thread)
+    void ShmTagOwner( struct wlr_buffer *pBuffer, struct wlr_surface *pSurface, int eKind, uint32_t uX11Window ); // wlserver.cpp
+    void ShmCommitRef( struct wlr_buffer *pBuffer, int nDelta );    // commit lifetime (any thread)
+    std::vector<ShmGroup> ShmSnapshot( uint32_t *puTotal, uint32_t *puCreated, uint32_t *puDestroyed );
 
     void MaybePrint();                       // steamcompmgr.cpp
     void OnPresentedSpike( double flGapMs ); // steamcompmgr.cpp, rate-limited event line

@@ -33,6 +33,7 @@
 #include "wlr_end.hpp"
 
 #include "rendervulkan.hpp"
+#include "diag.hpp"
 #include "main.hpp"
 #include "steamcompmgr.hpp"
 #include "log.hpp"
@@ -4860,6 +4861,7 @@ bool vulkan_supports_modifiers(void)
 static void texture_destroy( struct wlr_texture *wlr_texture )
 {
 	VulkanWlrTexture_t *tex = (VulkanWlrTexture_t *)wlr_texture;
+	gsdiag::ShmTextureRef( tex->buf, -1 );
 	wlr_buffer_unlock( tex->buf );
 	delete tex;
 }
@@ -4894,6 +4896,7 @@ static struct wlr_texture *renderer_texture_from_buffer( struct wlr_renderer *wl
 	VulkanWlrTexture_t *tex = new VulkanWlrTexture_t();
 	wlr_texture_init( &tex->base, wlr_renderer, &texture_impl, buf->width, buf->height );
 	tex->buf = wlr_buffer_lock( buf );
+	gsdiag::ShmTextureRef( buf, +1 );
 	// TODO: check format/modifier
 	// TODO: if DMA-BUF, try importing it into Vulkan
 	return &tex->base;
