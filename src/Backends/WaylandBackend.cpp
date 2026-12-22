@@ -814,6 +814,7 @@ namespace gamescope
         static const wl_keyboard_listener s_KeyboardListener;
 
 		void Wayland_LockedPointer_Locked( zwp_locked_pointer_v1 *pLockedPointer );
+		void RelockPointerIfLost( const char *pszReason );
 		void Wayland_LockedPointer_Unlocked( zwp_locked_pointer_v1 *pLockedPointer );
 		static const zwp_locked_pointer_v1_listener s_LockedPointerListener;
 
@@ -2812,6 +2813,7 @@ namespace gamescope
         m_uPointerEnterSerial = uSerial;
         m_bMouseEntered = true;
 
+        RelockPointerIfLost( "pointer entered" );
         UpdateCursor();
     }
     void CWaylandBackend::Wayland_Pointer_Leave( wl_pointer *pPointer, uint32_t uSerial, wl_surface *pSurface )
@@ -2832,6 +2834,7 @@ namespace gamescope
         m_uKeyboardEnterSerial = uSerial;
         m_bKeyboardEntered = true;
 
+        RelockPointerIfLost( "window focused" );
         UpdateCursor();
     }
     void CWaylandBackend::Wayland_Keyboard_Leave( wl_keyboard *pKeyboard, uint32_t uSerial, wl_surface *pSurface )
@@ -2846,13 +2849,29 @@ namespace gamescope
 
 	void CWaylandBackend::Wayland_LockedPointer_Locked( zwp_locked_pointer_v1 *pLockedPointer )
 	{
+		xdg_log.infof( "pointer lock: locked" );
 		m_bPointerLocked = true;
 		UpdateCursor();
 	}
 	void CWaylandBackend::Wayland_LockedPointer_Unlocked( zwp_locked_pointer_v1 *pLockedPointer )
 	{
+		xdg_log.infof( "pointer lock: unlocked" );
 		m_bPointerLocked = false;
 		UpdateCursor();
+	}
+
+	// A persistent pointer lock should come back by itself whenever our surface regains pointer
+	// focus, but not every host compositor reactivates it. If we want relative mouse mode and the
+	// lock is not active, ask for a fresh lock on the same surface.
+	void CWaylandBackend::RelockPointerIfLost( const char *pszReason )
+	{
+		if ( !m_pLockedPointer || m_bPointerLocked || !m_pLockedSurface )
+			return;
+
+		xdg_log.infof( "pointer lock: requesting a new lock (%s)", pszReason );
+		zwp_locked_pointer_v1_destroy( m_pLockedPointer );
+		m_pLockedPointer = zwp_pointer_constraints_v1_lock_pointer( m_pPointerConstraints, m_pLockedSurface, m_pPointer, nullptr, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT );
+		zwp_locked_pointer_v1_add_listener( m_pLockedPointer, &s_LockedPointerListener, this );
 	}
 
     // WP Color Manager
