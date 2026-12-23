@@ -41,6 +41,7 @@ rm -rf %{buildroot}%{_includedir} %{buildroot}%{_libdir}/pkgconfig \
 %{_datadir}/gamescope/
 %{_datadir}/vulkan/implicit_layer.d/*
 /usr/lib/udev/rules.d/70-gamescope-game-mode.rules
+/usr/lib/sysusers.d/gamescope-perf.conf
 
 %changelog
 * Wed Dec 23 2026 Local Build <local@localhost> - 3.17.3-0.diag

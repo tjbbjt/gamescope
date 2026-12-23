@@ -5,5 +5,7 @@
 # programs can do with this is keep the CPU out of deep idle states (more power use).
 SUBSYSTEM=="misc", KERNEL=="cpu_dma_latency", TAG+="uaccess"
 
-# Let administrators (wheel) switch the amdgpu power profile while a game has focus.
-ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="amdgpu", RUN+="/bin/sh -c 'chgrp wheel /sys%p/device/pp_power_profile_mode && chmod g+w /sys%p/device/pp_power_profile_mode'"
+# Let members of the gamescope-perf group (created by sysusers.d/gamescope-perf.conf) switch the amdgpu
+# power profile while a game has focus. Older amdgpu power management (e.g. Vega 20) only accepts a
+# profile in manual DPM mode, so the DPM level is included.
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="amdgpu", RUN+="/bin/sh -c 'cd /sys%p/device && chgrp gamescope-perf pp_power_profile_mode power_dpm_force_performance_level && chmod g+w pp_power_profile_mode power_dpm_force_performance_level'"

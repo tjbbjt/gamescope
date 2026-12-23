@@ -138,3 +138,4 @@ else
   udev_rules_dir = get_option('prefix') / 'lib' / 'udev' / 'rules.d'
 endif
 install_data('udev/70-gamescope-game-mode.rules', install_dir: udev_rules_dir)
+install_data('udev/gamescope-perf.sysusers', install_dir: get_option('prefix') / 'lib' / 'sysusers.d', rename: 'gamescope-perf.conf')

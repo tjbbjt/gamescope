@@ -35,7 +35,7 @@ namespace gamescope
     ConVar<int> cv_cpu_wake_latency_us( "cpu_wake_latency_us", -2,
         "While a game has focus, keep CPU wake-up latency at or below this many microseconds (PM QoS via "
         "/dev/cpu_dma_latency), so cores are not put into deep sleep states between frames. "
-        "-2 = auto (just below the CPU's deepest idle state, only when on AC power or without a battery), -1 = off." );
+        "-2 = auto (allow only the shallowest idle state, e.g. C1; only when on AC power or without a battery), -1 = off." );
 
     ConVar<std::string> cv_game_power_profile( "game_power_profile", "auto",
         "power-profiles-daemon profile to hold while a game has focus: 'auto' (performance, only when on AC power "
@@ -134,10 +134,11 @@ namespace gamescope
     class CpuWakeLatency
     {
     public:
-        // Latency just below the deepest enabled idle state, or -1 if there is nothing to limit.
+        // Allow only the shallowest real idle state (C1): a limit just below the next-deeper state's
+        // wake-up latency. Returns -1 if the CPU has nothing deeper to block.
         static int AutoValue()
         {
-            int deepest = -1, shallowest = 1 << 30;
+            std::set<int> latencies;
             for ( int i = 0; ; i++ )
             {
                 std::string base = "/sys/devices/system/cpu/cpu0/cpuidle/state" + std::to_string( i );
@@ -146,13 +147,13 @@ namespace gamescope
                     break;
                 if ( ReadFile( base + "/name" ) == "POLL" )
                     continue;
-                int v = atoi( lat.c_str() );
-                deepest = std::max( deepest, v );
-                shallowest = std::min( shallowest, v );
+                latencies.insert( atoi( lat.c_str() ) );
             }
-            if ( deepest <= shallowest || deepest < 2 )
+            if ( latencies.size() < 2 )
                 return -1;
-            return deepest - 1;
+            int shallowest = *latencies.begin();
+            int next = *std::next( latencies.begin() );
+            return std::max( shallowest, next - 1 );
         }
 
         void Set( int us )
@@ -336,15 +337,31 @@ namespace gamescope
                     perf_log.infof( "gpu power profile: %s already '%s'", file.c_str(), profile.c_str() );
                     continue;
                 }
-                if ( !WriteFile( file, std::to_string( target ) ) )
+                std::string levelFile = e.path() / "device/power_dpm_force_performance_level";
+                std::string oldLevel;
+                bool ok = WriteFile( file, std::to_string( target ) );
+                if ( !ok && errno == EINVAL )
                 {
-                    perf_log.errorf( "gpu power profile: cannot write %s: %s (is the gamescope udev rule installed?); not retrying",
+                    // Older amdgpu power management (e.g. Vega 20) only accepts a profile in manual DPM mode.
+                    // Manual mode on its own does not pin any clocks; the previous mode is restored on release.
+                    oldLevel = ReadFile( levelFile );
+                    if ( !oldLevel.empty() && oldLevel != "manual" && WriteFile( levelFile, "manual" ) )
+                        ok = WriteFile( file, std::to_string( target ) );
+                    if ( !ok && !oldLevel.empty() && oldLevel != "manual" )
+                        WriteFile( levelFile, oldLevel );
+                    if ( oldLevel == "manual" )
+                        oldLevel.clear();
+                }
+                if ( !ok )
+                {
+                    perf_log.errorf( "gpu power profile: cannot write %s: %s (is your user in the gamescope-perf group?); not retrying",
                         file.c_str(), strerror( errno ) );
                     m_bFailed = true;
                     continue;
                 }
-                m_restore.push_back( { file, current } );
-                perf_log.infof( "gpu power profile: %s set to '%s' (was profile %d)", file.c_str(), profile.c_str(), current );
+                m_restore.push_back( { file, current, levelFile, oldLevel } );
+                perf_log.infof( "gpu power profile: %s set to '%s' (was profile %d%s%s)", file.c_str(), profile.c_str(), current,
+                    oldLevel.empty() ? "" : ", DPM level ", oldLevel.c_str() );
             }
             m_profile = profile;
             m_bActive = true;
@@ -352,17 +369,20 @@ namespace gamescope
 
         void Release()
         {
-            for ( auto &[ file, idx ] : m_restore )
+            for ( auto &r : m_restore )
             {
-                if ( idx >= 0 && WriteFile( file, std::to_string( idx ) ) )
-                    perf_log.infof( "gpu power profile: %s restored to profile %d", file.c_str(), idx );
+                if ( r.profile >= 0 && WriteFile( r.file, std::to_string( r.profile ) ) )
+                    perf_log.infof( "gpu power profile: %s restored to profile %d", r.file.c_str(), r.profile );
+                if ( !r.level.empty() && WriteFile( r.levelFile, r.level ) )
+                    perf_log.infof( "gpu power profile: DPM level restored to '%s'", r.level.c_str() );
             }
             m_restore.clear();
             m_bActive = false;
         }
 
     private:
-        std::vector<std::pair<std::string, int>> m_restore;
+        struct Restore { std::string file; int profile; std::string levelFile, level; };
+        std::vector<Restore> m_restore;
         std::string m_profile;
         bool m_bActive = false;
         bool m_bFailed = false;
@@ -493,12 +513,23 @@ namespace gamescope
         bool operator==( const DesiredState & ) const = default;
     };
 
-    static std::mutex s_mutex;
-    static std::condition_variable s_cv;
-    static DesiredState s_desired;
-    static bool s_bChanged = false;
-    static bool s_bQuit = false;
-    static std::thread s_thread;
+    // Intentionally leaked: if gamescope exits without GamePerformanceShutdown() (e.g. exit() from an error
+    // path), static destructors must not destroy a joinable std::thread or state the worker still uses.
+    // The kernel drops the CPU latency request and the power-profile hold when the process exits anyway.
+    struct Shared
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        DesiredState desired;
+        bool bChanged = false;
+        bool bQuit = false;
+        std::thread *pThread = nullptr;
+    };
+    static Shared &S()
+    {
+        static Shared *s = new Shared;
+        return *s;
+    }
 
     static void Worker()
     {
@@ -509,11 +540,12 @@ namespace gamescope
         GameAffinity affinity;
         bool bWasActive = false;
 
-        std::unique_lock lock( s_mutex );
-        while ( !s_bQuit )
+        Shared &sh = S();
+        std::unique_lock lock( sh.mutex );
+        while ( !sh.bQuit )
         {
-            DesiredState d = s_desired;
-            s_bChanged = false;
+            DesiredState d = sh.desired;
+            sh.bChanged = false;
             lock.unlock();
 
             bool bAC = OnACOrNoBattery();
@@ -536,7 +568,7 @@ namespace gamescope
 
             lock.lock();
             // Re-check every 5 s (new game threads, AC state) or as soon as something changes.
-            s_cv.wait_for( lock, std::chrono::seconds( 5 ), [] { return s_bChanged || s_bQuit; } );
+            sh.cv.wait_for( lock, std::chrono::seconds( 5 ), [ &sh ] { return sh.bChanged || sh.bQuit; } );
         }
         lock.unlock();
 
@@ -556,25 +588,32 @@ namespace gamescope
         d.gpuProfile = cv_gpu_power_profile.Get();
         d.affinity = cv_game_cpu_affinity.Get();
 
-        std::lock_guard lock( s_mutex );
-        if ( !s_thread.joinable() )
-            s_thread = std::thread( Worker );
-        if ( d == s_desired )
+        Shared &sh = S();
+        std::lock_guard lock( sh.mutex );
+        if ( !sh.pThread && !sh.bQuit )
+            sh.pThread = new std::thread( Worker );
+        if ( d == sh.desired )
             return;
-        s_desired = d;
-        s_bChanged = true;
-        s_cv.notify_one();
+        sh.desired = d;
+        sh.bChanged = true;
+        sh.cv.notify_one();
     }
 
     void GamePerformanceShutdown()
     {
+        Shared &sh = S();
+        std::thread *pThread;
         {
-            std::lock_guard lock( s_mutex );
-            if ( !s_thread.joinable() )
-                return;
-            s_bQuit = true;
-            s_cv.notify_one();
+            std::lock_guard lock( sh.mutex );
+            sh.bQuit = true;
+            pThread = sh.pThread;
+            sh.pThread = nullptr;
+            sh.cv.notify_one();
         }
-        s_thread.join();
+        if ( pThread )
+        {
+            pThread->join();
+            delete pThread;
+        }
     }
 }
