@@ -40,7 +40,11 @@ rm -rf %{buildroot}%{_includedir} %{buildroot}%{_libdir}/pkgconfig \
 %{_libdir}/libVkLayer*.so
 %{_datadir}/gamescope/
 %{_datadir}/vulkan/implicit_layer.d/*
+/usr/lib/udev/rules.d/70-gamescope-game-mode.rules
 
 %changelog
+* Wed Dec 23 2026 Local Build <local@localhost> - 3.17.3-0.diag
+- Game mode: CPU wake latency, power profile, GPU profile and affinity while a game is focused
+
 * Mon Dec 21 2026 Local Build <local@localhost> - 3.17.3-0.diag
 - Local diagnostic build from the diag branch

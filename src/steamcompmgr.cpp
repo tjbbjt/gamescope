@@ -127,6 +127,7 @@ static const int g_nBaseCursorScale = 36;
 #define GPUVIS_TRACE_IMPLEMENTATION
 #include "gpuvis_trace_utils.h"
 #include "diag.hpp"
+#include "game_performance.hpp"
 
 #include <filesystem>
 
@@ -12204,9 +12205,18 @@ steamcompmgr_main(int argc, char **argv)
 
 		vulkan_garbage_collect();
 
+		{
+			// Game mode: hold performance settings while a (non-Steam) game window has focus.
+			global_focus_t *pFocus = GetCurrentFocus();
+			steamcompmgr_win_t *pFocusWin = pFocus ? pFocus->focusWindow : nullptr;
+			bool bGameFocused = pFocusWin && !window_is_steam( pFocusWin );
+			gamescope::GamePerformanceUpdate( bGameFocused, bGameFocused ? pFocusWin->pid : -1 );
+		}
+
 		vblank = false;
 	}
 
+	gamescope::GamePerformanceShutdown();
 	steamcompmgr_exit();
 }
 
