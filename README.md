@@ -18,7 +18,10 @@ Every push to `master` builds an RPM in the Actions tab (artifact `gamescope-rpm
 Atomic: `rpm-ostree uninstall gamescope --install ./gamescope-*.rpm` (or `rpm-ostree install`
 if gamescope isn't layered yet), then reboot.
 
-The package installs a udev rule and a `gamescope-perf` group for game mode's GPU setting. Add
+The packaged `gamescope` binary has `CAP_SYS_NICE`, so it uses a high-priority GPU queue and
+raises its own thread priorities (it drops the capability for the programs it starts).
+
+The package also installs a udev rule and a `gamescope-perf` group for game mode's GPU setting. Add
 yourself to the group (the CPU limit and power profile need no group). On Fedora Atomic the
 group lives in `/usr/lib/group`, so copy it to `/etc/group` first:
 
