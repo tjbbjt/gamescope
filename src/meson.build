@@ -117,6 +117,7 @@ src = [
   'Script/Script.cpp',
   'BufferMemo.cpp',
   'steamcompmgr.cpp',
+  'game_performance.cpp',
   'convar.cpp',
   'convar_script.cpp',
   'commit.cpp',

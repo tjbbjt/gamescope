@@ -116,6 +116,7 @@ static const int g_nBaseCursorScale = 36;
 
 #if HAVE_PIPEWIRE
 #include "pipewire.hpp"
+#include "game_performance.hpp"
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -12013,9 +12014,17 @@ steamcompmgr_main(int argc, char **argv)
 
 		vulkan_garbage_collect();
 
+		{
+			// Hold performance settings while a (non-Steam) game window has focus.
+			global_focus_t *pFocus = GetCurrentFocus();
+			steamcompmgr_win_t *pFocusWin = pFocus ? pFocus->focusWindow : nullptr;
+			gamescope::GamePerformanceUpdate( pFocusWin && !window_is_steam( pFocusWin ) );
+		}
+
 		vblank = false;
 	}
 
+	gamescope::GamePerformanceShutdown();
 	steamcompmgr_exit();
 }
 
