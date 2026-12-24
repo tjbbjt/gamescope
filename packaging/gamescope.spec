@@ -37,7 +37,13 @@ rm -rf %{buildroot}%{_includedir} %{buildroot}%{_libdir}/pkgconfig \
 
 %files
 %license LICENSE
-%{_bindir}/gamescope*
+# CAP_SYS_NICE lets gamescope use a high-priority GPU queue and raise its own thread priorities;
+# without it, it logs "No CAP_SYS_NICE, falling back to regular-priority compute and threads".
+%caps(cap_sys_nice=eip) %{_bindir}/gamescope
+%{_bindir}/gamescopectl
+%{_bindir}/gamescopestream
+%{_bindir}/gamescopereaper
+%{_bindir}/gamescope-type
 %{_libdir}/libVkLayer*.so
 %{_datadir}/gamescope/
 %{_datadir}/vulkan/implicit_layer.d/*
