@@ -1,0 +1,37 @@
+name: Build gamescope RPM
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - name: Install build tools
+        run: |
+          dnf -y install git rpm-build rpmdevtools 'dnf5-command(builddep)' \
+            meson ninja-build cmake glslang xorg-x11-server-Xwayland-devel
+          dnf -y builddep --enablerepo=fedora-source --enablerepo=updates-source gamescope
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          path: gamescope
+
+      - name: Build RPM
+        run: |
+          git config --global --add safe.directory '*'
+          rpmdev-setuptree
+          tar -czf ~/rpmbuild/SOURCES/gamescope.tar.gz gamescope
+          rpmbuild -bb --define "gitrev $(git -C gamescope rev-parse --short=8 HEAD)" \
+            gamescope/packaging/gamescope.spec
+          ls -l ~/rpmbuild/RPMS/*/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamescope-rpm
+          path: ~/rpmbuild/RPMS/x86_64/*.rpm

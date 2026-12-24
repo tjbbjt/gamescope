@@ -1,3 +1,34 @@
+## About this fork
+
+This is upstream gamescope (`master`) plus a few changes for running gamescope nested on a
+Wayland desktop. Each change is also kept on its own branch, based on upstream `master`:
+
+| Branch | Change |
+|---|---|
+| `fix/pending-commits` | Surfaces that never get a window role (such as Xwayland's cursor surface) no longer queue every commit, which held each buffer and its shared memory for the whole session. |
+| `fix/pointer-relock` | The Wayland backend asks for a new pointer lock when the host compositor drops it and doesn't reactivate it, so relative mouse input keeps working after focus changes. |
+| `fix/output-mode` | The Wayland backend takes the host output's refresh rate from its current mode, not from whichever mode was announced last. |
+| `feature/game-mode` | While a game has focus: limit CPU wake-up latency (keeps cores out of deep idle states), hold the power-profiles-daemon `performance` profile and select the amdgpu `3D_FULL_SCREEN` profile. On by default only on AC power or without a battery; convars `cpu_wake_latency_us`, `game_power_profile`, `gpu_power_profile`. |
+
+`debug` additionally logs detailed frame-timing diagnostics; it is for chasing problems, not daily use.
+
+### Installing (Fedora)
+
+Every push to `master` builds an RPM in the Actions tab (artifact `gamescope-rpm`). On Fedora
+Atomic: `rpm-ostree uninstall gamescope --install ./gamescope-*.rpm` (or `rpm-ostree install`
+if gamescope isn't layered yet), then reboot.
+
+The package installs a udev rule and a `gamescope-perf` group for game mode's GPU setting. Add
+yourself to the group (the CPU limit and power profile need no group). On Fedora Atomic the
+group lives in `/usr/lib/group`, so copy it to `/etc/group` first:
+
+```
+run0 sh -c 'grep -q "^gamescope-perf:" /etc/group || grep "^gamescope-perf:" /usr/lib/group >> /etc/group'
+run0 usermod -aG gamescope-perf "$USER"
+```
+
+Then log out and back in (or reboot).
+
 ## gamescope: the micro-compositor formerly known as steamcompmgr
 
 In an embedded session usecase, gamescope does the same thing as steamcompmgr, but with less extra copies and latency:

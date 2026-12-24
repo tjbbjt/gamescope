@@ -1,0 +1,2 @@
+# Group allowed to change GPU power settings for gamescope's game mode (see 70-gamescope-game-mode.rules).
+g gamescope-perf -
