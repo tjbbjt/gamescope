@@ -787,6 +787,7 @@ namespace gamescope
 
         void Wayland_Pointer_Enter( wl_pointer *pPointer, uint32_t uSerial, wl_surface *pSurface, wl_fixed_t fSurfaceX, wl_fixed_t fSurfaceY );
         void Wayland_Pointer_Leave( wl_pointer *pPointer, uint32_t uSerial, wl_surface *pSurface );
+        void Wayland_Pointer_Motion( wl_pointer *pPointer, uint32_t uTime, wl_fixed_t fSurfaceX, wl_fixed_t fSurfaceY );
         static const wl_pointer_listener s_PointerListener;
 
         void Wayland_Keyboard_Enter( wl_keyboard *pKeyboard, uint32_t uSerial, wl_surface *pSurface, wl_array *pKeys );
@@ -869,6 +870,7 @@ namespace gamescope
         wl_touch *m_pTouch = nullptr;
         zwp_locked_pointer_v1 *m_pLockedPointer = nullptr;
 		bool m_bPointerLocked = false;
+		uint64_t m_ulLastRelockTime = 0;
         wl_surface *m_pLockedSurface = nullptr;
         zwp_relative_pointer_v1 *m_pRelativePointer = nullptr;
 
@@ -909,7 +911,7 @@ namespace gamescope
     {
         .enter         = WAYLAND_USERDATA_TO_THIS( CWaylandBackend, Wayland_Pointer_Enter ),
         .leave         = WAYLAND_USERDATA_TO_THIS( CWaylandBackend, Wayland_Pointer_Leave ),
-        .motion        = WAYLAND_NULL(),
+        .motion        = WAYLAND_USERDATA_TO_THIS( CWaylandBackend, Wayland_Pointer_Motion ),
         .button        = WAYLAND_NULL(),
         .axis          = WAYLAND_NULL(),
         .frame         = WAYLAND_NULL(),
@@ -2757,6 +2759,21 @@ namespace gamescope
 
         m_bMouseEntered = false;
     }
+    void CWaylandBackend::Wayland_Pointer_Motion( wl_pointer *pPointer, uint32_t uTime, wl_fixed_t fSurfaceX, wl_fixed_t fSurfaceY )
+    {
+        // The lock can also be dropped, or a new one refused, without an enter event following,
+        // eg. when toggling fullscreen. The pointer can't move while it is locked, so try again.
+        static constexpr uint64_t k_ulRelockInterval = 250'000'000ul;
+
+        if ( !m_bMouseEntered || !m_bKeyboardEntered || m_bPointerLocked )
+            return;
+
+        uint64_t ulNow = get_time_in_nanos();
+        if ( ulNow - m_ulLastRelockTime < k_ulRelockInterval )
+            return;
+
+        RelockPointerIfLost( "pointer moved" );
+    }
 
     // Keyboard
 
@@ -2803,6 +2820,7 @@ namespace gamescope
 			return;
 
 		xdg_log.infof( "pointer lock: requesting a new lock (%s)", pszReason );
+		m_ulLastRelockTime = get_time_in_nanos();
 		zwp_locked_pointer_v1_destroy( m_pLockedPointer );
 		m_pLockedPointer = zwp_pointer_constraints_v1_lock_pointer( m_pPointerConstraints, m_pLockedSurface, m_pPointer, nullptr, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT );
 		zwp_locked_pointer_v1_add_listener( m_pLockedPointer, &s_LockedPointerListener, this );
